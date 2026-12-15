@@ -923,7 +923,7 @@ def _selbtn_proc(hwnd, msg, wparam, lparam):
         f = _font(13, True)
         old = g32.SelectObject(hdc, f)
         tr = RECT(0, 0, rect.right, rect.bottom)
-        u32.DrawTextW(hdc, c_wchar_p("复制"), -1, ctypes.byref(tr),
+        u32.DrawTextW(hdc, c_wchar_p("复制并翻译"), -1, ctypes.byref(tr),
                       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX)
         g32.SelectObject(hdc, old)
         g32.DeleteObject(f)
@@ -969,15 +969,16 @@ def _selbtn_thread(x, y):
         u32.RegisterClassExW(ctypes.byref(wc))
         _selbtn_class["v"] = True
     sw, sh = u32.GetSystemMetrics(0), u32.GetSystemMetrics(1)
-    px = max(4, min(x + 12, sw - 72))
+    # 按钮文字为「复制并翻译」，需加宽窗口避免截断
+    px = max(4, min(x + 12, sw - 128))
     py = max(4, min(y - 38, sh - 38))
     hwnd = u32.CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE,
         "ClipTranslateSelBtn", "SelBtn", WS_POPUP,
-        px, py, 68, 30, 0, 0, hinst, 0)
+        px, py, 124, 30, 0, 0, hinst, 0)
     if not hwnd:
         return
-    rgn = g32.CreateRoundRectRgn(0, 0, 69, 31, 8, 8)
+    rgn = g32.CreateRoundRectRgn(0, 0, 125, 31, 8, 8)
     if rgn:
         u32.SetWindowRgn(hwnd, rgn, True)
     u32.SetLayeredWindowAttributes(hwnd, 0, 245, LWA_ALPHA)

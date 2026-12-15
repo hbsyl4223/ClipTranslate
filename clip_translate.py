@@ -782,6 +782,10 @@ def is_translatable(s):
         return False
     if "\n" in s and len(s) > 120:
         return False
+    # 跳过密钥/令牌类敏感串，避免误翻译并写入离线词库
+    low = s.lower()
+    if any(p in low for p in ("ghp_", "github_pat_", "sk-", "sk_", "bearer ", "api_key", "apikey")):
+        return False
     return True
 
 def handle_clipboard_text(text, x, y):

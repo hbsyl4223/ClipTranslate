@@ -1,3 +1,11 @@
+<div align="center">
+
+<img src="qrcode.png" alt="ClipTranslate 项目二维码" width="180">
+
+📱 微信扫一扫，打开项目主页 · 分享给朋友更方便
+
+</div>
+
 # ClipTranslate — 划词翻译词典卡片
 
 一个纯 Python（仅标准库、零第三方依赖）的 Windows 小工具：选中英文文字，弹出一张词典卡片；支持一键复制、离线词库缓存、云端/本地双通道翻译。

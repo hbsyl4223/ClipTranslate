@@ -1,0 +1,17 @@
+# 真实密钥与配置（切勿提交）
+llm_config.json
+
+# 运行时生成的词库与日志
+dict_cache.db
+dict_cache.db-*
+*.log
+启动.vbs
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 下载的词表源（可选保留）
+google20k.txt
+popular.txt
+google10k.txt

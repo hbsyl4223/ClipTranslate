@@ -71,11 +71,12 @@ CLOUD_LLM = {
     "api_key": "",
     "timeout": 60,
 }
-# 本地通道（本地 llama-server），云端失败或未配置时回落。
+# 本地通道（OpenAI 兼容接口，如 llama-server / Ollama），云端失败或未配置时回落。
+# 实际地址请在 llm_config.json 的 local_url / local_model 中配置。
 LOCAL_LLM = {
     "name": "local",
     "url": "http://127.0.0.1:8080/v1/chat/completions",
-    "model": "local-model-path-or-name",
+    "model": "",
     "api_key": "",
     "timeout": 90,
 }

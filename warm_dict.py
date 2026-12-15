@@ -66,6 +66,7 @@ def request_body(words, sys_prompt, payload_text):
 
 
 def post(body, timeout=120):
+    """返回 (content, total_tokens)。"""
     req = urllib.request.Request(
         URL, data=json.dumps(body).encode("utf-8"),
         headers={"Content-Type": "application/json",
@@ -73,7 +74,11 @@ def post(body, timeout=120):
                  "User-Agent": UA})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         obj = json.loads(r.read().decode("utf-8"))
-    return obj["choices"][0]["message"]["content"].strip()
+    try:
+        total = int((obj.get("usage") or {}).get("total_tokens") or 0)
+    except Exception:
+        total = 0
+    return obj["choices"][0]["message"]["content"].strip(), total
 
 
 def parse_array(raw):
@@ -92,7 +97,7 @@ def parse_array(raw):
     return json.loads(s)
 
 
-def save_entry(word, data):
+def save_entry(word, data, gen_tokens=0):
     if not isinstance(data, dict):
         return False
     if not isinstance(data.get("senses"), list) or not data["senses"]:
@@ -100,6 +105,8 @@ def save_entry(word, data):
     data.setdefault("word", word)
     data.setdefault("summary", "")
     data.setdefault("phonetic", {})
+    if gen_tokens:
+        data["_gen_tokens"] = int(gen_tokens)
     ct.cache_put(word, data)
     return True
 
@@ -108,16 +115,17 @@ def warm_batch(words):
     """返回成功写入的词数。"""
     body = request_body(words, BATCH_PROMPT,
                         "Words: " + ", ".join(words))
-    raw = post(body)
+    raw, batch_tokens = post(body)
     arr = parse_array(raw)
     got = {}
     for item in arr:
         if isinstance(item, dict) and item.get("word"):
             got[str(item["word"]).strip().lower()] = item
+    per = max(1, round(batch_tokens / max(1, len(words)))) if batch_tokens else 0
     ok = 0
     miss = []
     for w in words:
-        if w in got and save_entry(w, got[w]):
+        if w in got and save_entry(w, got[w], per):
             ok += 1
         else:
             miss.append(w)
@@ -125,9 +133,9 @@ def warm_batch(words):
     for w in miss:
         try:
             time.sleep(0.2)
-            raw1 = post(request_body([w], ct.SYS_PROMPT, w), timeout=90)
+            raw1, t1 = post(request_body([w], ct.SYS_PROMPT, w), timeout=90)
             d = ct._extract_json(raw1)
-            if save_entry(w, d):
+            if save_entry(w, d, t1):
                 ok += 1
         except Exception:
             pass

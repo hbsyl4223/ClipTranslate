@@ -496,7 +496,7 @@ def translate_entry(text):
     cached = cache_get(key)
     if cached:
         log("cache hit: " + redact(key, keep=12))
-        return cached, "cache", 0
+        return cached, "cache", int(cached.get("_gen_tokens") or 0)
     # 未配置任何模型通道：默认零配置模式，直接给出明确的「未收录」卡片，不联网、不报错
     chans = _channels()
     if not chans:
@@ -574,7 +574,7 @@ def _blocks(data, scale=1.0):
     tokens = _card.get("tokens", 0)
     badge = {
         # COLORREF = 0x00BBGGRR，下面是「RGB 显示色」对应的 BGR 值
-        "cache": ("● 本地词库命中 · 0 token", 0x2E7D32),      # 显示绿 #327D2E
+        "cache": ("● 本地词库 · %d token" % tokens, 0x2E7D32),   # 显示绿 #327D2E
         "cloud": ("● 云端模型 · %d token" % tokens, 0x1A87E8),  # 显示橙 #E8871A
         "local": ("● 本地模型 · %d token" % tokens, 0x1A6FC8),  # 显示橙 #C86F1A
         "miss":  ("● 未收录 · 未配置模型", COL_DIM),

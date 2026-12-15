@@ -7,18 +7,16 @@ echo ============================================
 echo.
 
 set "DIR=%~dp0"
-set "PY=pythonw.exe"
+set "PY="
 
-REM 若内置路径不存在，尝试系统 Python
-if not exist "%PY%" (
-    where pythonw >nul 2>nul
-    if %errorlevel%==0 (
-        for /f "delims=" %%i in ('where pythonw') do set "PY=%%i"
-    ) else (
-        echo [错误] 未找到 Python，请先安装 Python 3.8+ 并勾选 Add to PATH
-        pause
-        exit /b 1
-    )
+REM 使用系统 Python（需安装 Python 3.8+ 并勾选 Add to PATH）
+where pythonw >nul 2>nul
+if %errorlevel%==0 (
+    for /f "delims=" %%i in ('where pythonw') do set "PY=%%i"
+) else (
+    echo [错误] 未找到 Python，请先安装 Python 3.8+ 并勾选 Add to PATH
+    pause
+    exit /b 1
 )
 echo Python: %PY%
 

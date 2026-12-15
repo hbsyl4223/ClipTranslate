@@ -14,6 +14,50 @@ import urllib.request
 import json
 import os
 import sqlite3
+import re
+import hashlib
+
+# ---------------- 敏感信息防护（通用，不依赖具体 token 前缀）----------------
+# 原则：任何可能被当作凭据/隐私的内容一律不翻译、不缓存、不写日志。
+_SECRET_PATTERNS = [
+    re.compile(r"gh[pousr]_[A-Za-z0-9]{16,}"),          # GitHub token
+    re.compile(r"github_pat_[A-Za-z0-9_]{16,}"),         # GitHub fine-grained PAT
+    re.compile(r"sk-[A-Za-z0-9_-]{16,}"),                # OpenAI/云风格 key
+    re.compile(r"AKIA[0-9A-Z]{16}"),                     # AWS access key
+    re.compile(r"ASIA[0-9A-Z]{16}"),
+    re.compile(r"AIza[0-9A-Za-z_-]{30,}"),               # Google API key
+    re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),         # Slack token
+    re.compile(r"eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}"),  # JWT（header.payload 两段即判定）
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),   # PEM 私钥
+    re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/-]{16,}"),  # Bearer 头
+]
+# 语义标记：含这些词且带赋值/分隔，视为凭据（password=xxx、api_key: xxx）
+_CRED_ASSIGN = re.compile(r"(?i)(api[_-]?key|secret|passwd|password|token|credential|private[_-]?key|access[_-]?key)\s*[:=]\s*\S{6,}")
+# 高熵长串：>=24 位、同时含大小写和数字、无空格（覆盖未知 token 格式）
+_HIGH_ENTROPY = re.compile(r"[A-Za-z0-9+/=_-]{24,}")
+
+def is_sensitive(s):
+    """通用敏感信息检测：命中任一规则即为敏感。宁可漏翻，不可泄露。"""
+    if not s or len(s) > 2000:
+        return bool(s and len(s) > 2000)
+    for p in _SECRET_PATTERNS:
+        if p.search(s):
+            return True
+    if _CRED_ASSIGN.search(s):
+        return True
+    for m in _HIGH_ENTROPY.findall(s):
+        if any(c.isupper() for c in m) and any(c.islower() for c in m) and any(c.isdigit() for c in m):
+            return True
+    return False
+
+def redact(s, keep=0):
+    """日志脱敏：默认只给长度+哈希前缀，绝不回显原文。keep>0 时保留前 keep 字符。"""
+    if s is None:
+        return ""
+    s = str(s)
+    h = hashlib.sha256(s.encode("utf-8", "replace")).hexdigest()[:8]
+    head = s[:keep] if keep and not is_sensitive(s) else ""
+    return "len=%d#%s%s" % (len(s), h, (" "+head) if head else "")
 
 # ---------------- 配置 ----------------
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -72,6 +116,9 @@ def _channels():
 
 # ---------------- 本地词典缓存 ----------------
 CACHE_DB = os.path.join(BASE_DIR, "dict_cache.db")
+# 写入开关：模块默认允许（供 warm_dict.py 预热写库）；主程序 main() 启动后置 False，
+# 使运行时「复制/框选翻译」严格只读——用户复制的任何内容都不会写进词库。
+ALLOW_CACHE_WRITE = True
 
 def _cache_conn():
     c = sqlite3.connect(CACHE_DB, timeout=15)
@@ -93,6 +140,9 @@ def cache_get(word):
         return None
 
 def cache_put(word, data):
+    # 运行时只读：主程序关闭写入后，任何调用都被拒绝（含敏感信息兜底）
+    if not ALLOW_CACHE_WRITE or is_sensitive(word):
+        return
     try:
         w = (word or "").strip().lower()
         if not w:
@@ -429,7 +479,7 @@ def translate_entry(text):
     key = (text or "").strip()
     cached = cache_get(key)
     if cached:
-        log("cache hit: " + key[:40])
+        log("cache hit: " + redact(key, keep=12))
         return cached
     for prompt, tag in ((SYS_PROMPT, "normal"), (STRUCT_PROMPT, "strict")):
         raw = _chat(text, prompt)
@@ -444,7 +494,7 @@ def translate_entry(text):
             cache_put(key, data)
             return data
         except Exception as e:
-            log("json parse %s: %s raw=%r" % (tag, str(e)[:60], raw[:200]))
+            log("json parse %s: %s raw=%s" % (tag, str(e)[:60], redact(raw)))
     plain = _chat(text, "Translate the user's text into Simplified Chinese. "
                         "Output only the translation, no explanation.")
     return {"word": text.strip(), "summary": plain, "senses": [], "phonetic": {}}
@@ -782,9 +832,8 @@ def is_translatable(s):
         return False
     if "\n" in s and len(s) > 120:
         return False
-    # 跳过密钥/令牌类敏感串，避免误翻译并写入离线词库
-    low = s.lower()
-    if any(p in low for p in ("ghp_", "github_pat_", "sk-", "sk_", "bearer ", "api_key", "apikey")):
+    # 通用敏感信息检测：密钥/令牌/凭据/高熵串一律不翻译、不弹卡片
+    if is_sensitive(s):
         return False
     return True
 
@@ -796,13 +845,13 @@ def handle_clipboard_text(text, x, y):
         if text == _last_text["value"] and (now - _last_text["time"]) < 3.0:
             return
         _last_text["value"] = text; _last_text["time"] = now
-        log("clipboard: " + repr(text[:80]))
+        log("clipboard: " + redact(text))
         # 翻译结果也是中文时不重复弹（避免把译文再翻一次造成循环）
         try:
             entry = translate_entry(text)
             n = len(entry.get("senses") or [])
-            log("entry: word=%r senses=%d summary=%r" % (
-                (entry.get("word") or "")[:40], n, (entry.get("summary") or "")[:60]))
+            log("entry: word=%s senses=%d summary=%s" % (
+                redact(entry.get("word"), keep=12), n, redact(entry.get("summary"), keep=12)))
             show_popup(entry)
         except Exception as e:
             log("translate ERR: " + str(e))
@@ -855,7 +904,7 @@ def _on_mouse_select(x, y):
         return
     _sel_text["value"] = sel.strip()
     _sel_text["x"], _sel_text["y"] = x, y
-    log("selection: " + repr(sel[:60]))
+    log("selection: " + redact(sel))
     show_sel_button(x, y)
 
 def _selbtn_proc(hwnd, msg, wparam, lparam):
@@ -976,8 +1025,9 @@ def _msg_wndproc(hwnd, msg, wparam, lparam):
 _msg_cb = WNDPROC(_msg_wndproc)
 
 def main():
-    global _hook_handle
-    log("=== ClipTranslate start (clipboard + mouse-select mode) ===")
+    global _hook_handle, ALLOW_CACHE_WRITE
+    ALLOW_CACHE_WRITE = False  # 运行时严格只读：复制/框选的内容绝不写入词库
+    log("=== ClipTranslate start (read-only cache mode) ===")
     hinst = k32.GetModuleHandleW(None)
     wc = WNDCLASSEXW()
     wc.cbSize = ctypes.sizeof(WNDCLASSEXW)

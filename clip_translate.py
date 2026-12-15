@@ -107,12 +107,15 @@ def _load_cfg():
     return CLOUD_LLM
 
 def _channels():
+    """返回已配置的翻译通道。默认零配置时为空 → 只用词库，未命中给「未收录」卡片。"""
     cfg = _load_cfg()
     chans = []
-    # prefer_local=True 时只用本地（额度到期后 / 缓存优先策略）
+    # 云端：必须同时有 key 和 model；prefer_local=True 时跳过
     if cfg["api_key"] and cfg["model"] and not cfg.get("prefer_local"):
         chans.append(dict(cfg))
-    chans.append(dict(LOCAL_LLM))
+    # 本地：必须配置了 local_model 才启用，避免默认去连 127.0.0.1 白白超时
+    if LOCAL_LLM.get("model"):
+        chans.append(dict(LOCAL_LLM))
     return chans
 
 # ---------------- 本地词典缓存 ----------------
@@ -404,7 +407,16 @@ def _build_payload(text, sys_prompt, model, no_think=False):
         p["thinking"] = {"type": "disabled"}
     return p
 
+def _usage_tokens(obj):
+    """从 OpenAI 兼容响应里取 total_tokens；拿不到返回 0。"""
+    try:
+        u = obj.get("usage") or {}
+        return int(u.get("total_tokens") or 0)
+    except Exception:
+        return 0
+
 def _chat_once(text, sys_prompt, ch):
+    """返回 (content, tokens)：文本 + 本次调用消耗的 token 数。"""
     payload = _build_payload(text, sys_prompt, ch["model"], no_think=bool(ch.get("api_key")))
     headers = {
         "Content-Type": "application/json",
@@ -418,17 +430,17 @@ def _chat_once(text, sys_prompt, ch):
         ch["url"], data=json.dumps(payload).encode("utf-8"), headers=headers)
     with urllib.request.urlopen(req, timeout=ch.get("timeout", 60)) as resp:
         obj = json.loads(resp.read().decode("utf-8"))
-    return obj["choices"][0]["message"]["content"].strip()
+    return obj["choices"][0]["message"]["content"].strip(), _usage_tokens(obj)
 
 def _chat(text, sys_prompt, timeout=None):
-    """按通道顺序尝试：云端(若配置) → 本地。每个通道重试 1 次。"""
+    """按通道顺序尝试：云端(若配置) → 本地。返回 (content, tokens, ch_name)。"""
     last_err = None
     for ch in _channels():
         for attempt in range(2):
             try:
-                out = _chat_once(text, sys_prompt, ch)
-                log("chat ok via %s/%d" % (ch["name"], attempt + 1))
-                return out
+                out, tokens = _chat_once(text, sys_prompt, ch)
+                log("chat ok via %s/%d tokens=%d" % (ch["name"], attempt + 1, tokens))
+                return out, tokens, ch["name"]
             except Exception as e:
                 last_err = e
                 log("chat %s retry %d: %s" % (ch["name"], attempt + 1, str(e)[:80]))
@@ -476,14 +488,25 @@ STRUCT_PROMPT = SYS_PROMPT + (
 )
 
 def translate_entry(text):
-    """缓存优先；未命中再调模型（按配置走云端或本地），成功后写入缓存。"""
+    """缓存优先；未命中再按需调模型。返回 (data, source, tokens)。
+    source: 'cache' 本地词库 / 'cloud' 云端模型 / 'local' 本地模型 / 'miss' 未收录(未配模型)。
+    tokens: 本次输出消耗的 token 数（词库命中恒为 0）。
+    """
     key = (text or "").strip()
     cached = cache_get(key)
     if cached:
         log("cache hit: " + redact(key, keep=12))
-        return cached
+        return cached, "cache", 0
+    # 未配置任何模型通道：默认零配置模式，直接给出明确的「未收录」卡片，不联网、不报错
+    chans = _channels()
+    if not chans:
+        log("miss (no model configured): " + redact(key, keep=12))
+        return ({"word": key, "summary": "本地词库未收录此词；未配置翻译模型。",
+                 "senses": [], "phonetic": {}}, "miss", 0)
+    used = 0
     for prompt, tag in ((SYS_PROMPT, "normal"), (STRUCT_PROMPT, "strict")):
-        raw = _chat(text, prompt)
+        raw, tokens, src = _chat(text, prompt)
+        used += tokens
         try:
             data = _extract_json(raw)
             if not isinstance(data, dict):
@@ -493,12 +516,14 @@ def translate_entry(text):
             if not isinstance(data.get("senses"), list):
                 data["senses"] = []
             cache_put(key, data)
-            return data
+            return data, src, used
         except Exception as e:
             log("json parse %s: %s raw=%s" % (tag, str(e)[:60], redact(raw)))
-    plain = _chat(text, "Translate the user's text into Simplified Chinese. "
-                        "Output only the translation, no explanation.")
-    return {"word": text.strip(), "summary": plain, "senses": [], "phonetic": {}}
+    plain, tokens, src = _chat(text, "Translate the user's text into Simplified Chinese. "
+                               "Output only the translation, no explanation.")
+    used += tokens
+    return ({"word": text.strip(), "summary": plain, "senses": [], "phonetic": {}},
+            src, used)
 
 # ---------------- 词典卡片浮窗 ----------------
 _font_family = "Microsoft YaHei UI"
@@ -526,7 +551,7 @@ g32.CreateFontW.argtypes = [ctypes.c_int] * 5 + [wintypes.DWORD] * 8 + [wintypes
 
 _popup_hwnd = None
 _popup_ready = threading.Event()
-_card = {"data": {}, "scale": 1.0}
+_card = {"data": {}, "scale": 1.0, "source": "", "tokens": 0}
 _class_registered = {"v": False}
 
 def _font(size, bold=False):
@@ -544,6 +569,19 @@ def _blocks(data, scale=1.0):
         B.append(d)
     add(kind="title", text="翻译", size=s(21), bold=True, color=COL_ACCENT, space=0)
     add(kind="lang", text="自动检测   →   中文（简体）", size=s(13), color=COL_DIM, space=7)
+    # 来源徽标：本地词库(绿) / 云端模型(橙) / 本地模型(蓝) / 未收录(灰)
+    src = _card.get("source", "")
+    tokens = _card.get("tokens", 0)
+    badge = {
+        # COLORREF = 0x00BBGGRR，下面是「RGB 显示色」对应的 BGR 值
+        "cache": ("● 本地词库命中 · 0 token", 0x2E7D32),      # 显示绿 #327D2E
+        "cloud": ("● 云端模型 · %d token" % tokens, 0x1A87E8),  # 显示橙 #E8871A
+        "local": ("● 本地模型 · %d token" % tokens, 0x1A6FC8),  # 显示橙 #C86F1A
+        "miss":  ("● 未收录 · 未配置模型", COL_DIM),
+    }.get(src)
+    if badge:
+        add(kind="source", text=badge[0], size=s(12), bold=True,
+            color=badge[1], space=6)
     add(kind="line", text="", size=1, color=COL_LINE, space=13)
     word = (data.get("word") or "").strip()
     if word:
@@ -806,8 +844,10 @@ def _popup_thread(data):
         u32.DispatchMessageW(ctypes.byref(msg))
     _popup_hwnd = None
 
-def show_popup(data, x=0, y=0):
+def show_popup(data, x=0, y=0, source="", tokens=0):
     global _popup_hwnd
+    _card["source"] = source
+    _card["tokens"] = tokens
     if _popup_hwnd:
         u32.PostMessageW(_popup_hwnd, WM_CLOSE, 0, 0)
     _popup_ready.clear()
@@ -849,11 +889,12 @@ def handle_clipboard_text(text, x, y):
         log("clipboard: " + redact(text))
         # 翻译结果也是中文时不重复弹（避免把译文再翻一次造成循环）
         try:
-            entry = translate_entry(text)
+            entry, source, tokens = translate_entry(text)
             n = len(entry.get("senses") or [])
-            log("entry: word=%s senses=%d summary=%s" % (
-                redact(entry.get("word"), keep=12), n, redact(entry.get("summary"), keep=12)))
-            show_popup(entry)
+            log("entry: word=%s senses=%d source=%s tokens=%d summary=%s" % (
+                redact(entry.get("word"), keep=12), n, source, tokens,
+                redact(entry.get("summary"), keep=12)))
+            show_popup(entry, source=source, tokens=tokens)
         except Exception as e:
             log("translate ERR: " + str(e))
             show_popup({"word": text.strip(),

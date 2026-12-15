@@ -1,11 +1,13 @@
 {
-  "_说明": "复制本文件为 llm_config.json 后填写。prefer_local=false=未命中走云端；true=只用本地模型。",
+  "_说明": "默认无需此文件即可用：命中本地词库直接出卡片。未命中且未配置模型时显示「未收录」。",
+  "_可选云端": "想让未收录的词也联网翻译：填 api_key + model，并把 prefer_local 设为 false。",
+  "_可选本地": "想用本机 llama-server/Ollama：填 local_url + local_model。两者都不填则纯离线。",
+  "api_key": "",
+  "model": "",
   "url": "https://eaichat.ctyun.cn/ai/platform/v2/cp/v1/chat/completions",
-  "api_key": "在这里填你的 API Key",
-  "model": "deepseek-v4.1-flash",
   "timeout": 60,
   "prefer_local": false,
   "local_url": "http://127.0.0.1:8080/v1/chat/completions",
-  "local_model": "本地模型名称或路径（没有本地模型可留空）",
+  "local_model": "",
   "local_timeout": 90
 }

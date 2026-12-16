@@ -3,7 +3,7 @@
 ClipTranslate - 划词自动翻译浮窗（纯 ctypes，无第三方依赖）
 - 全局鼠标钩子监听左键按下/抬起，拖动选中文字松手即翻译
 - 通过临时 Ctrl+C 抓取选中文本，随后还原/保留剪贴板
-- 调用 本地 llama-server (OpenAI 兼容) 翻译
+- 通过 OpenAI 兼容接口翻译（云端可选、本地可选；默认纯离线词库）
 - 置顶分层窗口显示译文，跟随鼠标，超时自动关闭、点击关闭
 """
 import ctypes
@@ -90,6 +90,13 @@ def _load_cfg():
             for k in ("url", "model", "api_key"):
                 if isinstance(c.get(k), str):
                     CLOUD_LLM[k] = c[k].strip()
+            # 安全：云端 URL 非本地回环时必须 HTTPS，避免 api_key 经明文 HTTP 发出
+            u = CLOUD_LLM.get("url", "")
+            host = re.sub(r"^https?://", "", u, flags=re.I).split("/")[0].split(":")[0].lower()
+            if u.lower().startswith("http://") and host not in ("localhost", "127.0.0.1", "::1"):
+                log("insecure cloud URL rejected (HTTP): " + redact(u))
+                CLOUD_LLM["url"] = ""
+                CLOUD_LLM["api_key"] = ""   # 一并禁用云端通道，杜绝明文外发
             if isinstance(c.get("timeout"), int) and c["timeout"] > 0:
                 CLOUD_LLM["timeout"] = c["timeout"]
             CLOUD_LLM["prefer_local"] = bool(c.get("prefer_local"))
@@ -376,7 +383,7 @@ def _get_clipboard_text():
         u32.CloseClipboard()
 
 def grab_selection():
-    """临时 Ctrl+C 抓取选中文字。有效则保留在剪贴板，无效则还原原内容。"""
+    """临时 Ctrl+C 抓取选中文字；无论成功与否都还原用户原剪贴板内容。"""
     backup = _get_clipboard_text()
     u32.OpenClipboard(0); u32.EmptyClipboard(); u32.CloseClipboard()
     time.sleep(0.04)
@@ -388,7 +395,9 @@ def grab_selection():
     selected = _get_clipboard_text()
     valid = bool(selected and MIN_LEN <= len(selected.strip()) <= MAX_LEN
                  and any(ch.isalpha() for ch in selected))
-    if not valid and backup is not None:
+    # 抓取阶段不覆盖用户剪贴板：抓取后一律还原原内容。
+    # 用户点击浮动「复制并翻译」按钮时才会把选中文本写入剪贴板（那是主动行为）。
+    if backup is not None:
         _set_clipboard_text(backup)
     return selected.strip() if valid else None
 
@@ -495,12 +504,12 @@ def translate_entry(text):
     key = (text or "").strip()
     cached = cache_get(key)
     if cached:
-        log("cache hit: " + redact(key, keep=12))
+        log("cache hit: " + redact(key))
         return cached, "cache", int(cached.get("_gen_tokens") or 0)
     # 未配置任何模型通道：默认零配置模式，直接给出明确的「未收录」卡片，不联网、不报错
     chans = _channels()
     if not chans:
-        log("miss (no model configured): " + redact(key, keep=12))
+        log("miss (no model configured): " + redact(key))
         return ({"word": key, "summary": "本地词库未收录此词；未配置翻译模型。",
                  "senses": [], "phonetic": {}}, "miss", 0)
     used = 0
@@ -892,8 +901,8 @@ def handle_clipboard_text(text, x, y):
             entry, source, tokens = translate_entry(text)
             n = len(entry.get("senses") or [])
             log("entry: word=%s senses=%d source=%s tokens=%d summary=%s" % (
-                redact(entry.get("word"), keep=12), n, source, tokens,
-                redact(entry.get("summary"), keep=12)))
+                redact(entry.get("word")), n, source, tokens,
+                redact(entry.get("summary"))))
             show_popup(entry, source=source, tokens=tokens)
         except Exception as e:
             log("translate ERR: " + str(e))

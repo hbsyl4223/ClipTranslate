@@ -50,14 +50,13 @@ def is_sensitive(s):
             return True
     return False
 
-def redact(s, keep=0):
-    """日志脱敏：默认只给长度+哈希前缀，绝不回显原文。keep>0 时保留前 keep 字符。"""
+def redact(s):
+    """日志脱敏：只输出长度+哈希前缀，绝不回显任何原文（与 README 承诺一致）。"""
     if s is None:
         return ""
     s = str(s)
     h = hashlib.sha256(s.encode("utf-8", "replace")).hexdigest()[:8]
-    head = s[:keep] if keep and not is_sensitive(s) else ""
-    return "len=%d#%s%s" % (len(s), h, (" "+head) if head else "")
+    return "len=%d#%s" % (len(s), h)
 
 # ---------------- 配置 ----------------
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
